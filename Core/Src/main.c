@@ -102,13 +102,19 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
-  if (ESP_Init() != ESP8266_OK){
+  printf("==========================================\n");
+  printf("Connecting to WIFI and Getting IP Address\n");
+  printf("===========================================\n");
+
+  if(ESP_Init() != ESP8266_OK)
+  {
     printf("Failed to initialize... Check Debug logs");
     Error_Handler();
   }
 
-  if (ESP_ConnectWiFi("***", "***", ip_buf, sizeof(ip_buf)) != ESP8266_OK){
-    printf("Failed to connect to wifi... Check Debug logs");
+  if(ESP_ConnectWiFi("username", "password", ip_buf, sizeof(ip_buf)) != ESP8266_OK)
+  {
+    printf("Failed to connect to wifi...\n");
     Error_Handler();
   }
   /* USER CODE END 2 */

@@ -46,7 +46,7 @@ ESP8266_Status ESP_ConnectWiFi(const char *ssid, const char *password, char *ip_
   char cmd[128];
   snprintf(cmd, sizeof(cmd), "AT+CWMODE=1\r\n");
 
-  printf("[ESP] Setting station mode...\n");
+  printf("Setting station mode...\n");
   ESP8266_Status result = ESP_SendCommand(cmd, "OK", 2000); // wait up to 2s
   if(result != ESP8266_OK)
   {
@@ -54,7 +54,7 @@ ESP8266_Status ESP_ConnectWiFi(const char *ssid, const char *password, char *ip_
     return result;
   }
 
-  printf("Connecting to %s...\n", ssid);
+  printf("Connecting to WIFI: %s...\n", ssid);
   // Send join command
   snprintf(cmd, sizeof(cmd), "AT+CWJAP=\"%s\",\"%s\"\r\n", ssid, password);
 
@@ -66,17 +66,17 @@ ESP8266_Status ESP_ConnectWiFi(const char *ssid, const char *password, char *ip_
     return result;
   }
 
-  printf("Connected to WiFi, getting IP...\n");
+  printf("Connected to WiFi !!! Getting IP address...\n");
   ESP_ConnState = ESP8266_CONNECTED_NO_IP;
   // Fetch IP with retries inside ESP_GetIP
   result = ESP_GetIP(ip_buffer, buffer_len);
   if(result != ESP8266_OK)
   {
-    printf("Failed to fetch IP. Status=%d", result);
+    printf("Failed to fetch IP. Status=%d\n", result);
     return result;
   }
 
-  printf("WiFi + IP ready: %s", ip_buffer);
+  printf("WiFi + IP ready: %s\n", ip_buffer);
   return ESP8266_OK;
 }
 
@@ -87,14 +87,12 @@ ESP8266_ConnectionState ESP_GetConnectionState(void)
 
 static ESP8266_Status ESP_GetIP(char *ip_buffer, uint16_t buffer_len)
 {
-  printf("Fetching IP Address...");
-
   for(int attempt = 1; attempt <= 3; attempt++)
   {
     ESP8266_Status result = ESP_SendCommand("AT+CIFSR\r\n", "OK", 5000);
     if(result != ESP8266_OK)
     {
-      printf("CIFSR failed on attempt %d", attempt);
+      printf("CIFSR failed on attempt %d\n", attempt);
       continue;
     }
 
@@ -124,22 +122,21 @@ static ESP8266_Status ESP_GetIP(char *ip_buffer, uint16_t buffer_len)
 
       if(strcmp(ip_buffer, "0.0.0.0") == 0)
       {
-        printf("Attempt %d: IP not ready yet (0.0.0.0). Retrying...", attempt);
+        printf("Attempt %d: IP not ready yet (0.0.0.0). Retrying...\n", attempt);
         ESP_ConnState = ESP8266_CONNECTED_NO_IP;
         HAL_Delay(1000);
         continue;
       }
 
-      printf("Got IP: %s", ip_buffer);
       ESP_ConnState = ESP8266_CONNECTED_IP;
       return ESP8266_OK;
     }
 
-    printf("Attempt %d: Failed to parse STAIP.", attempt);
+    printf("Attempt %d: Failed to parse STAIP.\n", attempt);
     HAL_Delay(500);
   }
 
-  printf("Failed to fetch IP after retries.");
+  printf("Failed to fetch IP after retries.\n");
   ESP_ConnState = ESP8266_CONNECTED_NO_IP;  // still connected, but no IP
   return ESP8266_ERROR;
 }
@@ -170,14 +167,13 @@ static ESP8266_Status ESP_SendCommand(const char *cmd, const char *ack, uint32_t
       // check for ACK
       if(!found && strstr(esp_rx_buffer, ack))
       {
-        printf("Matched ACK: %s", ack);
         found = 1; // mark as found but keep reading
       }
 
       // handle busy response
       if(strstr(esp_rx_buffer, "busy"))
       {
-        printf("ESP is busy... delaying before retry");
+        printf("ESP is busy... delaying before retry \n");
         HAL_Delay(1500);
         idx = 0;
         memset(esp_rx_buffer, 0, sizeof(esp_rx_buffer));
@@ -188,7 +184,6 @@ static ESP8266_Status ESP_SendCommand(const char *cmd, const char *ack, uint32_t
 
   if(found)
   {
-    printf("Full buffer: %s", esp_rx_buffer);
     return ESP8266_OK;
   }
 
