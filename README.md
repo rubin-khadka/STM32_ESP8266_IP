@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/dbce4fbd-9232-4349-a6b2-657dd52cdb27
 
 https://github.com/user-attachments/assets/ffbd0b4b-3688-4bb0-8ef7-bbc035a9ca31
 
-*Uart Output showing connecting to wifi and getting ip address*
+*UART Output showing device connecting to wifi and getting ip address*
 
 ## Project Schematic
 
@@ -38,7 +38,7 @@ https://github.com/user-attachments/assets/ffbd0b4b-3688-4bb0-8ef7-bbc035a9ca31
 
 ## Pin Configuration
 
-### STM32 to NodeMCU Wiring (USART1)
+### STM32 to NodeMCU (USART1)
 
 | STM32 Pin | Function | NodeMCU Pin | Notes |
 |-----------|----------|-------------|-------|
@@ -47,7 +47,7 @@ https://github.com/user-attachments/assets/ffbd0b4b-3688-4bb0-8ef7-bbc035a9ca31
 | **GND** | Ground | **GND** | **Must be connected!** |
 | **3.3V** | Power | **VCC** | Optional if NodeMCU is USB-powered |
 
-### Debug Output (USART2)
+### Debug Output (USART3)
 
 | STM32 Pin | Function | USB-UART Converter | Purpose |
 |-----------|----------|-------------------|---------|
@@ -56,6 +56,50 @@ https://github.com/user-attachments/assets/ffbd0b4b-3688-4bb0-8ef7-bbc035a9ca31
 | **GND** | Ground | GND | Common ground |
 
 ## ESP8266 Driver
+
+### Driver Architecture
+```
+┌─────────────────┐
+│   Application   │  (main.c)
+└────────┬────────┘
+         │ API Calls
+         ▼
+┌─────────────────┐
+│   ESP8266 Driver│  (esp8266.c)
+│  ┌─────────────┐│
+│  │ AT Command  ││
+│  │  Engine     ││
+│  └─────────────┘│
+│  ┌─────────────┐│
+│  │ IP Parser   ││
+│  └─────────────┘│
+└────────┬────────┘
+         │ HAL UART
+         ▼
+┌─────────────────┐
+│    ESP8266      │
+│   WiFi Module   │
+└─────────────────┘
+```
+
+### Driver Workflow
+
+The driver follows a simple but robust workflow:
+1. Initialization Phase
+    - Test communication with AT command
+    - Disable echo with ATE0 for cleaner responses
+
+2. WiFi Connection Phase
+    - Set station mode with AT+CWMODE=1
+    - Connect to network with AT+CWJAP="SSID","PASSWORD"
+    - Wait for WIFI CONNECTED response
+
+3. IP Acquisition Phase
+    - Request IP with AT+CIFSR
+    - Parse STAIP,"xxx.xxx.xxx.xxx" from response
+    - Retry up to 3 times if IP is 0.0.0.0
+
+> **NOTE**: Remove all debug `printf` statements before use. The debug prints in this code are for demonstration only. They slow down execution, can cause timing issues, and may expose sensitive data like MAC addresses. Use status returns instead and let your application handle any necessary printing.
 
 ## Getting Started
 
@@ -70,19 +114,21 @@ https://github.com/user-attachments/assets/ffbd0b4b-3688-4bb0-8ef7-bbc035a9ca31
 
 ### Setting Up the ESP8266
 
-Before connecting to STM32, ensure your NodeMCU has AT firmware:
+Before connecting to STM32, ensure the NodeMCU has AT firmware:
 
-1. **Test with PC** using USB and serial terminal:<br>
-    AT <br>
-    OK<br>
+1. **Test with PC** using USB and serial terminal:
+    ```
+    AT 
+    OK
 
-    AT+CWMODE=1<br>
-    OK<br>
+    AT+CWMODE=1
+    OK
 
-    AT+GMR<br>
+    AT+GMR
     AT version:...
+    ```
 
-2. If your NodeMCU has Lua firmware, you'll need to **flash AT firmware first**. The AI-Thinker firmware works well with NodeMCU boards.
+2. If the NodeMCU has Lua firmware, you'll need to **flash AT firmware first**. The AI-Thinker firmware works well with NodeMCU boards.
 
 ### Installation
 
@@ -98,8 +144,8 @@ git clone https://github.com/rubin-khadka/STM32_ESP8266_IP_ATCommand.git
 
 3. In main.c, update your WiFi credentials:
 ```c
-// Change these to match network
-ESP_ConnectWiFi("Your_SSID", "Your_Password", ip_buffer, sizeof(ip_buffer));
+// Change these to match network, Line 115
+ESP_ConnectWiFi("username", "password", ip_buf, sizeof(ip_buf))
 ```
 
 4. Build & Flash
