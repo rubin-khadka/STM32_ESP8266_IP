@@ -6,241 +6,195 @@
  */
 
 #include "esp8266.h"
-#include <string.h>
 #include <stdio.h>
+#include <string.h>
 
-#define ESP_RX_BUFFER_SIZE 2048
+ESP8266_ConnectionState ESP_ConnState = ESP8266_DISCONNECTED;
+static char esp_rx_buffer[2048];
+static ESP8266_Status ESP_GetIP(char *ip_buffer, uint16_t buffer_len);
+static ESP8266_Status ESP_SendCommand(const char *cmd, const char *ack, uint32_t timeout);
 
-// Private Variables
-static UART_HandleTypeDef *esp_uart = NULL;
-static uint8_t rx_buffer[ESP_RX_BUFFER_SIZE];
-static ESP_State current_state = ESP_DISCONNECTED;
-static uint32_t last_activity = 0;
-
-// Private Function Prototypes
-static int Wait_Response(const char *expected, uint32_t timeout_ms);
-static void Clear_Uart_Buffer(void);
-static ESP_Status Parse_Ip_From_Response(char *ip_out, int ip_len);
-
-// Initialize ESP8266 Module
-ESP_Status ESP8266_Init(UART_HandleTypeDef *uart)
+ESP8266_Status ESP_Init(void)
 {
-  ESP_Status res;
-
-  // Store UART handle
-  esp_uart = uart;
-  current_state = ESP_DISCONNECTED;
-
-  printf("[ESP] Initializing...\n");
-  HAL_Delay(1000);  // Give module time to power up
-
-  // Test communication
-  printf("[ESP] Testing connection...\n");
-  res = ESP8266_SendCommand("AT\r\n", "OK", 2000);
-  if(res != ESP_OK)
-  {
-    printf("[ESP] No response from module!\n");
-    return ESP_NO_RESPONSE;
-  }
-  printf("[ESP] Module responding!\n");
-
-  // Disable echo (cleaner responses)
-  res = ESP8266_SendCommand("ATE0\r\n", "OK", 1000);
-  if(res != ESP_OK)
-  {
-    printf("[ESP] Failed to disable echo\n");
-    return ESP_ERROR;
-  }
-
-  printf("[ESP] Initialization complete!\n");
-  return ESP_OK;
-}
-
-// Connect to WiFi Network
-ESP_Status ESP8266_ConnectWifi(const char *ssid, const char *password, char *ip_out, int ip_len)
-{
-  char command[256];
-  ESP_Status res;
-
-  printf("[ESP] Setting station mode...\n");
-  res = ESP8266_SendCommand("AT+CWMODE=1\r\n", "OK", 2000);
-  if(res != ESP_OK)
-  {
-    printf("[ESP] Failed to set mode\n");
-    return ESP_ERROR;
-  }
-
-  printf("[ESP] Connecting to '%s'...\n", ssid);
-  current_state = ESP_CONNECTING;
-
-  // Build connection command
-  snprintf(command, sizeof(command), "AT+CWJAP=\"%s\",\"%s\"\r\n", ssid, password);
-
-  // Try to connect (this can take 10-15 seconds)
-  res = ESP8266_SendCommand(command, "WIFI CONNECTED", 15000);
-  if(res != ESP_OK)
-  {
-    printf("[ESP] WiFi connection failed\n");
-    current_state = ESP_DISCONNECTED;
-    return ESP_WIFI_FAIL;
-  }
-
-  printf("[ESP] Connected to WiFi, getting IP...\n");
-  current_state = ESP_CONNECTED_NO_IP;
-
-  // Wait a moment for IP assignment
+  ESP8266_Status res;
+  printf("ESP8266 Initializing...\n");
   HAL_Delay(1000);
 
-  // Get IP address
-  res = ESP8266_SendCommand("AT+CIFSR\r\n", "STAIP", 3000);
-  if(res == ESP_OK)
+  res = ESP_SendCommand("AT\r\n", "OK", 2000);
+  if(res != ESP8266_OK)
   {
-    if(Parse_Ip_From_Response(ip_out, ip_len) == ESP_OK)
+    printf("No response from ESP module!\n");
+    return res;
+  }
+  else
+  {
+    printf("ESP Module responding!\n");
+  }
+
+  res = ESP_SendCommand("ATE0\r\n", "OK", 2000); // Disable echo
+  if(res != ESP8266_OK)
+  {
+    printf("Failed to disable echo\n");
+    return res;
+  }
+  printf("ESP8266 Initialization complete!\n");
+  return ESP8266_OK;
+}
+
+ESP8266_Status ESP_ConnectWiFi(const char *ssid, const char *password, char *ip_buffer, uint16_t buffer_len)
+{
+  char cmd[128];
+  snprintf(cmd, sizeof(cmd), "AT+CWMODE=1\r\n");
+
+  printf("[ESP] Setting station mode...\n");
+  ESP8266_Status result = ESP_SendCommand(cmd, "OK", 2000); // wait up to 2s
+  if(result != ESP8266_OK)
+  {
+    printf("Failed to set mode\n");
+    return result;
+  }
+
+  printf("Connecting to %s...\n", ssid);
+  // Send join command
+  snprintf(cmd, sizeof(cmd), "AT+CWJAP=\"%s\",\"%s\"\r\n", ssid, password);
+
+  result = ESP_SendCommand(cmd, "WIFI CONNECTED", 10000); // wait up to 10s
+  if(result != ESP8266_OK)
+  {
+    printf("WiFi connection failed\n");
+    ESP_ConnState = ESP8266_NOT_CONNECTED;
+    return result;
+  }
+
+  printf("Connected to WiFi, getting IP...\n");
+  ESP_ConnState = ESP8266_CONNECTED_NO_IP;
+  // Fetch IP with retries inside ESP_GetIP
+  result = ESP_GetIP(ip_buffer, buffer_len);
+  if(result != ESP8266_OK)
+  {
+    printf("Failed to fetch IP. Status=%d", result);
+    return result;
+  }
+
+  printf("WiFi + IP ready: %s", ip_buffer);
+  return ESP8266_OK;
+}
+
+ESP8266_ConnectionState ESP_GetConnectionState(void)
+{
+  return ESP_ConnState;
+}
+
+static ESP8266_Status ESP_GetIP(char *ip_buffer, uint16_t buffer_len)
+{
+  printf("Fetching IP Address...");
+
+  for(int attempt = 1; attempt <= 3; attempt++)
+  {
+    ESP8266_Status result = ESP_SendCommand("AT+CIFSR\r\n", "OK", 5000);
+    if(result != ESP8266_OK)
     {
-      printf("[ESP] Got IP: %s\n", ip_out);
-      current_state = ESP_CONNECTED_IP;
-      return ESP_OK;
+      printf("CIFSR failed on attempt %d", attempt);
+      continue;
     }
-  }
 
-  printf("[ESP] Connected but no IP yet\n");
-  return ESP_OK;  // Still connected, just no IP yet
-}
+    char *search = esp_rx_buffer;
+    char *last_ip = NULL;
 
-// Send AT Command and Wait for Expected Response
-ESP_Status ESP8266_SendCommand(const char *cmd, const char *expected, uint32_t timeout_ms)
-{
-  if(esp_uart == NULL)
-  {
-    return ESP_ERROR;
-  }
-
-  // Clear any old data
-  Clear_Uart_Buffer();
-  memset(rx_buffer, 0, sizeof(rx_buffer));
-
-  // Send the command
-  printf("[ESP] >> %s", cmd);  // Note: cmd already has \r\n
-
-  if(HAL_UART_Transmit(esp_uart, (uint8_t*) cmd, strlen(cmd), 100) != HAL_OK)
-  {
-    return ESP_ERROR;
-  }
-
-  last_activity = HAL_GetTick();
-
-  // Wait for expected response
-  if(Wait_Response(expected, timeout_ms))
-  {
-    return ESP_OK;
-  }
-
-  return ESP_TIMEOUT;
-}
-
-// Wait for Expected String in Response
-static int Wait_Response(const char *expected, uint32_t timeout_ms)
-{
-  uint32_t start = HAL_GetTick();
-  uint16_t index = 0;
-  uint8_t ch;
-
-  while((HAL_GetTick() - start) < timeout_ms)
-  {
-    // Check if character available
-    if(HAL_UART_Receive(esp_uart, &ch, 1, 10) == HAL_OK)
+    while((search = strstr(search, "STAIP,")) != NULL)
     {
-      // Store character
-      if(index < sizeof(rx_buffer) - 1)
+      char *ip_start = strstr(search, "STAIP,\"");
+      if(ip_start)
       {
-        rx_buffer[index++] = ch;
-        rx_buffer[index] = '\0';
+        ip_start += 7;
+        char *end = strchr(ip_start, '"');
+        if(end && ((end - ip_start) < buffer_len))
+        {
+          last_ip = ip_start;
+        }
       }
+      search += 6;
+    }
 
-      // Check for expected string
-      if(strstr((char*) rx_buffer, expected) != NULL)
-      {
-        printf("[ESP] << Found '%s'\n", expected);
-        printf("[ESP] Full: %s\n", rx_buffer);
-        return 1;  // Found it!
-      }
+    if(last_ip)
+    {
+      char *end = strchr(last_ip, '"');
+      strncpy(ip_buffer, last_ip, end - last_ip);
+      ip_buffer[end - last_ip] = '\0';
 
-      // Check for common errors
-      if(strstr((char*) rx_buffer, "ERROR") != NULL)
+      if(strcmp(ip_buffer, "0.0.0.0") == 0)
       {
-        printf("[ESP] << Received ERROR\n");
-        return 0;
-      }
-
-      if(strstr((char*) rx_buffer, "busy") != NULL)
-      {
-        printf("[ESP] Module busy, retrying...\n");
+        printf("Attempt %d: IP not ready yet (0.0.0.0). Retrying...", attempt);
+        ESP_ConnState = ESP8266_CONNECTED_NO_IP;
         HAL_Delay(1000);
-        index = 0;  // Start fresh
-        memset(rx_buffer, 0, sizeof(rx_buffer));
+        continue;
+      }
+
+      printf("Got IP: %s", ip_buffer);
+      ESP_ConnState = ESP8266_CONNECTED_IP;
+      return ESP8266_OK;
+    }
+
+    printf("Attempt %d: Failed to parse STAIP.", attempt);
+    HAL_Delay(500);
+  }
+
+  printf("Failed to fetch IP after retries.");
+  ESP_ConnState = ESP8266_CONNECTED_NO_IP;  // still connected, but no IP
+  return ESP8266_ERROR;
+}
+
+static ESP8266_Status ESP_SendCommand(const char *cmd, const char *ack, uint32_t timeout)
+{
+  uint8_t ch;
+  uint16_t idx = 0;
+  uint32_t tickstart;
+  int found = 0;
+
+  memset(esp_rx_buffer, 0, sizeof(esp_rx_buffer));
+  tickstart = HAL_GetTick();
+
+  if(strlen(cmd) > 0)
+  {
+    if(HAL_UART_Transmit(&ESP_UART, (uint8_t*) cmd, strlen(cmd), HAL_MAX_DELAY) != HAL_OK)
+      return ESP8266_ERROR;
+  }
+
+  while((HAL_GetTick() - tickstart) < timeout && idx < sizeof(esp_rx_buffer) - 1)
+  {
+    if(HAL_UART_Receive(&ESP_UART, &ch, 1, 10) == HAL_OK)
+    {
+      esp_rx_buffer[idx++] = ch;
+      esp_rx_buffer[idx] = '\0';
+
+      // check for ACK
+      if(!found && strstr(esp_rx_buffer, ack))
+      {
+        printf("Matched ACK: %s", ack);
+        found = 1; // mark as found but keep reading
+      }
+
+      // handle busy response
+      if(strstr(esp_rx_buffer, "busy"))
+      {
+        printf("ESP is busy... delaying before retry");
+        HAL_Delay(1500);
+        idx = 0;
+        memset(esp_rx_buffer, 0, sizeof(esp_rx_buffer));
         continue;
       }
     }
   }
 
-  printf("[ESP] << Timeout waiting for '%s'\n", expected);
-  printf("[ESP] Buffer: %s\n", rx_buffer);
-  return 0;  // Timeout
-}
-
-// Parse IP Address from CIFSR Response
-static ESP_Status Parse_Ip_From_Response(char *ip_out, int ip_len)
-{
-  char *ip_start = strstr((char*) rx_buffer, "STAIP,\"");
-
-  if(ip_start == NULL)
+  if(found)
   {
-    return ESP_ERROR;
+    printf("Full buffer: %s", esp_rx_buffer);
+    return ESP8266_OK;
   }
 
-  ip_start += 7;  // Skip past "STAIP,""
-  char *ip_end = strchr(ip_start, '"');
+  if(idx == 0)
+    return ESP8266_NO_RESPONSE;
 
-  if(ip_end == NULL)
-  {
-    return ESP_ERROR;
-  }
-
-  int len = ip_end - ip_start;
-  if(len < ip_len)
-  {
-    strncpy(ip_out, ip_start, len);
-    ip_out[len] = '\0';
-    return ESP_OK;
-  }
-
-  return ESP_ERROR;
-}
-
-// Clear UART Buffer
-static void Clear_Uart_Buffer(void)
-{
-  uint8_t dummy;
-  while(HAL_UART_Receive(esp_uart, &dummy, 1, 10) == HAL_OK)
-  {
-    // Just discard
-  }
-}
-
-// Get Current State
-ESP_State ESP8266_GetState(void)
-{
-  return current_state;
-}
-
-// Get Last Response (for debugging)
-char* ESP8266_GetLastResponse(void)
-{
-  return (char*) rx_buffer;
-}
-
-// Clear Response Buffer
-void ESP8266_ClearBuffer(void)
-{
-  memset(rx_buffer, 0, sizeof(rx_buffer));
+  printf("Timeout or no ACK. Buffer: %s", esp_rx_buffer);
+  return ESP8266_TIMEOUT;
 }
